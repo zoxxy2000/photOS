@@ -31,10 +31,10 @@ jobs:
           df -h /
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Cache downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: dl
           key: photos-dl-${{ matrix.board }}-${{ hashFiles(format('configs/{0}_defconfig', matrix.board)) }}
@@ -42,10 +42,11 @@ jobs:
 
       # Buildroot 2020.05 does not build with the compilers of current Ubuntu
       # releases, so build inside Ubuntu 20.04. Privileged, because mkimage
-      # needs loop devices to assemble the SD card image.
+      # needs loop devices to assemble the SD card image. USER=root keeps
+      # mkimage.sh from calling sudo, which the container does not have.
       - name: Build ${{ matrix.board }} image
         run: |
-          docker run --rm --privileged -v /dev:/dev -v "$PWD:/work" -w /work ubuntu:20.04 bash -ec '
+          docker run --rm --privileged -e USER=root -v /dev:/dev -v "$PWD:/work" -w /work ubuntu:20.04 bash -ec '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y -qq build-essential gcc g++ make patch perl python3 rsync bc cpio unzip \
@@ -73,7 +74,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - uses: actions/download-artifact@v4
         with:
