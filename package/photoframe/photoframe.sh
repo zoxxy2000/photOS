@@ -39,6 +39,25 @@ fi
 
 PARAMS_FBV="--noclear --smartfit ${SMARTFIT} --delay 1"
 
+# The WebUI writes SLIDESHOW_DELAY as free text ("10", "10s", "10 sec").
+# Keep only the digits; if nothing sensible is left, fall back to 3 seconds.
+SLIDESHOW_DELAY=${SLIDESHOW_DELAY//[^0-9]/}
+if [[ "${SLIDESHOW_DELAY}" =~ ^[0-9]{1,6}$ ]] && [ $((10#${SLIDESHOW_DELAY})) -ge 1 ]
+then
+  SLIDESHOW_DELAY=$((10#${SLIDESHOW_DELAY}))
+else
+  SLIDESHOW_DELAY=3
+fi
+
+# Shuffle state: every file is shown exactly once per round, in random order.
+# SHOWN_LIST lives on the data partition so a reboot continues the round.
+SHOWN_LIST=${CONF_DIR}/conf/shown.list
+DECK=${ERROR_DIR}/deck.list
+SHOWN_HISTORY_BACK=0 # >0 while the PREVIOUS button walks back in history
+
+# Image prepared in the background while the current one is shown
+PREPARED_IMAGE=${ERROR_DIR}/prepared.image
+CURRENT_IMAGE=${ERROR_DIR}/current.image
 
 
 
@@ -99,7 +118,14 @@ if [ -f "$WEBDAV_CONF" ]; then
 
     umount $MOUNTPOINT_DAV
 
-    find $FOLDER_IMAGES -type f -iname '*\.jpg' -o -iname '*\.jpeg' -o -iname '*\.png' -o -iname '*\.mp4' -o -iname '*\.mov' | sort > $PHOTO_FILE_LIST
+    # Write to a temporary file first, so the slideshow never reads a half written list
+    find $FOLDER_IMAGES -type f -iname '*\.jpg' -o -iname '*\.jpeg' -o -iname '*\.png' -o -iname '*\.mp4' -o -iname '*\.mov' | sort > ${PHOTO_FILE_LIST}.new
+    if cmp -s ${PHOTO_FILE_LIST}.new $PHOTO_FILE_LIST
+    then
+      rm -f ${PHOTO_FILE_LIST}.new
+    else
+      mv ${PHOTO_FILE_LIST}.new $PHOTO_FILE_LIST
+    fi
   fi
 else
 
@@ -138,45 +164,133 @@ then
 fi
 
 
+# Milliseconds since epoch without forking a process (bash 5 EPOCHREALTIME)
+function update_now_ms {
+  if [ -n "${EPOCHREALTIME}" ]
+  then
+    local t=${EPOCHREALTIME/[.,]/}
+    NOW_MS=$(( 10#${t} / 1000 ))
+  else
+    NOW_MS=$(( $(date +%s) * 1000 ))
+  fi
+}
+
+# Print the lines of stdin in random order (busybox has no shuf)
+function shuffle_lines {
+  awk -v seed="${RANDOM}${RANDOM}" 'BEGIN { srand(seed) } { printf "%d\t%s\n", int(rand() * 1000000000), $0 }' \
+    | sort -n -k1,1 | cut -f2-
+}
+
+# Build a new shuffled deck with all files not yet shown in this round.
+# When every file was shown, a new round starts.
+function build_deck {
+  touch "$SHOWN_LIST"
+
+  awk 'FILENAME == ARGV[1] { shown[$0] = 1; next } !($0 in shown)' "$SHOWN_LIST" "$PHOTO_FILE_LIST" | shuffle_lines > "$DECK"
+
+  if [ ! -s "$DECK" ]
+  then
+    # Round complete: start a new one, but never repeat the last image directly
+    local last
+    last=$(tail -n 1 "$SHOWN_LIST")
+    > "$SHOWN_LIST"
+    shuffle_lines < "$PHOTO_FILE_LIST" > "$DECK"
+    if [ -n "$last" ] && [ "$(head -n 1 "$DECK")" = "$last" ] && [ "$(wc -l < "$DECK")" -gt 1 ]
+    then
+      { tail -n +2 "$DECK"; echo "$last"; } > "${DECK}.tmp" && mv "${DECK}.tmp" "$DECK"
+    fi
+  fi
+}
+
+# Remember that an image was really put on screen (not while browsing history)
+function mark_shown {
+  [ "$SHUFFLE" = true ] || return
+  [ $SHOWN_HISTORY_BACK -eq 0 ] || return
+  [ "$1" != "$NO_IMAGES" ] || return
+  touch "$SHOWN_LIST"
+  [ "$(tail -n 1 "$SHOWN_LIST")" = "$1" ] && return
+  echo "$1" >> "$SHOWN_LIST"
+}
+
+function get_shuffled_image {
+  IMAGE=""
+
+  # The PREVIOUS button walked back in history: walk forward again first
+  if [ $SHOWN_HISTORY_BACK -gt 0 ]
+  then
+    SHOWN_HISTORY_BACK=$((SHOWN_HISTORY_BACK - 1))
+    IMAGE=$(tail -n $((SHOWN_HISTORY_BACK + 1)) "$SHOWN_LIST" | head -n 1)
+    [ -f "$IMAGE" ] && return
+    SHOWN_HISTORY_BACK=0
+    IMAGE=""
+  fi
+
+  local tries=0
+  while [ -z "$IMAGE" ] && [ $tries -lt 3 ]
+  do
+    # Rebuild the deck when it is used up or the sync produced a new file list
+    if [ ! -s "$DECK" ] || [ "$PHOTO_FILE_LIST" -nt "$DECK" ]
+    then
+      build_deck
+      tries=$((tries + 1))
+    fi
+
+    while [ -s "$DECK" ]
+    do
+      IMAGE=$(head -n 1 "$DECK")
+      sed -i 1d "$DECK"
+      [ -f "$IMAGE" ] && return
+      IMAGE=""
+    done
+  done
+}
+
 function get_image {
   local rnd_num
   rnd_num=-1
-  local counter
-  counter=0
 
+  IMAGE=""
   num_files=0
   if [ -f $PHOTO_FILE_LIST ]
   then
-    num_files=$(wc -l "$PHOTO_FILE_LIST" | awk '{print $1}')
+    num_files=$(wc -l < "$PHOTO_FILE_LIST")
   fi
 
   if [ $num_files -gt 0 ]
   then
     if [ "$SHUFFLE" = true ]
     then
-      # sed counts from 1 to N (not 0 to N-1)
-      rnd_num=$(( ( $RANDOM % $num_files ) + 1 ))
+      get_shuffled_image
     else
       # sed counts from 1 to N (not 0 to N-1)
       file_num=$((file_num % $num_files));
       file_num=$((file_num+1));
       rnd_num=$file_num
+      IMAGE=$(sed "${rnd_num}q;d" $PHOTO_FILE_LIST)
     fi
-    IMAGE=$(sed "${rnd_num}q;d" $PHOTO_FILE_LIST)
   fi
 
   if [ -z "$IMAGE" ]
   then
-    if [ $num_files -eq 0 ]
-    then
-      IMAGE=$NO_IMAGES
-    else
-      get_image
-    fi
+    IMAGE=$NO_IMAGES
   fi
 }
 
 function get_previous_image() {
+  if [ "$SHUFFLE" = true ]
+  then
+    local count
+    touch "$SHOWN_LIST"
+    count=$(wc -l < "$SHOWN_LIST")
+    if [ $((SHOWN_HISTORY_BACK + 2)) -le $count ]
+    then
+      SHOWN_HISTORY_BACK=$((SHOWN_HISTORY_BACK + 1))
+    fi
+    IMAGE=$(tail -n $((SHOWN_HISTORY_BACK + 1)) "$SHOWN_LIST" | head -n 1)
+    [ -f "$IMAGE" ] || IMAGE=$NO_IMAGES
+    return
+  fi
+
   file_num=$((file_num + $num_files));
   file_num=$((file_num-2));
 
@@ -200,12 +314,49 @@ function is_gpio_pressed() {
   fi
 }
 
+function is_image {
+  file "$1" | cut -d':' -f2 | grep -qE 'image|bitmap'
+}
+
+# Copy, rotate and shrink an image to screen size, so fbv only has to show a
+# small file. Runs in the background while the previous image is on screen.
+function prepare_image {
+  local src="$1"
+  local dst="$2"
+  local size
+  size=$(tr ',' 'x' 2>/dev/null < /sys/class/graphics/fb0/virtual_size)
+
+  if [ -n "$size" ] && [ -n "$MAGICK" ] && [ "$src" != "$NO_IMAGES" ]
+  then
+    # jpeg:size lets libjpeg decode at reduced size, which is much faster
+    if nice -n 10 $MAGICK "$src" -define jpeg:size=${size} -auto-orient -resize "${size}>" -quality 92 "jpg:${dst}.tmp" &> /dev/null
+    then
+      mv "${dst}.tmp" "$dst"
+      return
+    fi
+  fi
+
+  cp "$src" "$dst"
+  jhead -autorot "$dst" &> /dev/null
+}
+
 function start {
   local IMAGE=$NO_IMAGES
   local AUTO_NEXT_MODE=true # show next file after SLIDESHOW_DELAY
   local IS_IMAGE=false
   local PID=-1 # pid of omxplayer do detect video end
-  local LAST_IMAGE_UPDATE=0
+  local SHOWN_SINCE_MS=0
+  local NEXT_IMAGE="" # file prepared in the background
+  local PREPARE_PID=-1
+
+  MAGICK=""
+  if command -v magick > /dev/null
+  then
+    MAGICK=magick
+  elif command -v convert > /dev/null
+  then
+    MAGICK=convert
+  fi
 
   counter=0
   error_settopic 01_Startup
@@ -215,19 +366,23 @@ function start {
   while true; do
     if is_gpio_pressed ${GPIO_PIN_NEXT}
     then
-      get_image
+      if [ -n "$NEXT_IMAGE" ]
+      then
+        IMAGE=$NEXT_IMAGE # already chosen and probably prepared
+      else
+        get_image
+      fi
       UPDATE_MEDIA=true
-      read -p "Pausing NEXT" -t 0.5
-      continue
+      sleep 0.5
     elif is_gpio_pressed ${GPIO_PIN_PREVIOUS}
     then
       get_previous_image
+      NEXT_IMAGE=""
       UPDATE_MEDIA=true
-      read -p "Pausing PREVIOUS" -t 0.5
-      continue
+      sleep 0.5
     elif is_gpio_pressed ${GPIO_PIN_PLAY}
     then
-      read -p "Pausing PLAY" -t 0.5
+      sleep 0.5
       if ${AUTO_NEXT_MODE}
       then
         AUTO_NEXT_MODE=false
@@ -237,16 +392,21 @@ function start {
       continue
     fi
 
-    if ${AUTO_NEXT_MODE}
+    if ${AUTO_NEXT_MODE} && ! ${UPDATE_MEDIA}
     then
-      NOW=$(date +%s)
       if [ "$IS_IMAGE" = true ]
       then
         # image was shown for slide show delay
-        if [ $(( NOW - LAST_IMAGE_UPDATE )) -gt ${SLIDESHOW_DELAY} ]
+        update_now_ms
+        if [ $(( NOW_MS - SHOWN_SINCE_MS )) -ge $(( SLIDESHOW_DELAY * 1000 )) ]
         then
           UPDATE_MEDIA=true
-          get_image
+          if [ -n "$NEXT_IMAGE" ]
+          then
+            IMAGE=$NEXT_IMAGE
+          else
+            get_image
+          fi
         fi
       else
         # Check if video has ended
@@ -264,24 +424,32 @@ function start {
       echo $IMAGE
 
       IS_IMAGE=false
-
-      if file "$IMAGE" | cut -d':' -f2 |grep -qE 'image|bitmap'
+      if is_image "$IMAGE"
       then
         IS_IMAGE=true
       fi
 
       if ${IS_IMAGE}
       then
-        LAST_IMAGE_UPDATE=$(date +%s)
+        # Let a running background preparation finish first
+        [ $PREPARE_PID -gt 0 ] && wait $PREPARE_PID 2> /dev/null
+        if [ -z "$NEXT_IMAGE" ] || [ "$NEXT_IMAGE" != "$IMAGE" ] || [ $PREPARE_PID -le 0 ]
+        then
+          prepare_image "$IMAGE" "$PREPARED_IMAGE"
+        fi
+        PREPARE_PID=-1
+        mv -f "$PREPARED_IMAGE" "$CURRENT_IMAGE"
 
-        IMAGE2=/tmp/photoframe.image
-        cp "$IMAGE" "$IMAGE2"
-        jhead -autorot $IMAGE2 &> /dev/null
-        fbv $PARAMS_FBV "$IMAGE2"
+        fbv $PARAMS_FBV "$CURRENT_IMAGE"
+        # Start the timer when the image is actually on screen
+        update_now_ms
+        SHOWN_SINCE_MS=$NOW_MS
       else
         omxplayer --no-keys "$IMAGE" &
         PID=$!
       fi
+      mark_shown "$IMAGE"
+      NEXT_IMAGE=""
 
       if [ "$SHOW_FILENAME" = true ]
       then
@@ -298,7 +466,27 @@ function start {
       then
         error_settopic 01_Startup
       fi
+
+      # Prepare the next image while this one is on screen
+      if ${IS_IMAGE} && ${AUTO_NEXT_MODE}
+      then
+        local SHOWING=$IMAGE
+        get_image
+        if is_image "$IMAGE"
+        then
+          NEXT_IMAGE=$IMAGE
+          prepare_image "$NEXT_IMAGE" "$PREPARED_IMAGE" &
+          PREPARE_PID=$!
+        else
+          # Videos are not prepared; show it when the time is up
+          NEXT_IMAGE=$IMAGE
+          PREPARE_PID=-1
+        fi
+        IMAGE=$SHOWING
+      fi
     fi
+
+    sleep 0.2
   done
 }
 
