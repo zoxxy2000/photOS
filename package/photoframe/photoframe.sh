@@ -26,6 +26,9 @@ SHOW_FILENAME=false
 SHOW_VIDEOS=false
 SMARTFIT=30
 CEC_DEVICE_ID=-1
+DISPLAY_MODE=fit # fit: whole picture | fill: fill screen, crop edges | blur: whole picture on blurred background
+SHOW_INFO=none # none | date | folder | both: small label in the bottom right corner
+INFO_FONT=/usr/share/fonts/dejavu/DejaVuSans.ttf
 
 GPIO_PIN_NEXT=-1 # show next file
 GPIO_PIN_PREVIOUS=-1 # show previous file
@@ -48,6 +51,9 @@ then
 else
   SLIDESHOW_DELAY=3
 fi
+
+case "$DISPLAY_MODE" in fit|fill|blur) ;; *) DISPLAY_MODE=fit ;; esac
+case "$SHOW_INFO" in none|date|folder|both) ;; *) SHOW_INFO=none ;; esac
 
 # Shuffle state: every file is shown exactly once per round, in random order.
 # SHOWN_LIST lives on the data partition so a reboot continues the round.
@@ -85,53 +91,92 @@ function read_conf {
   echo ${array[0]}
 }
 
+# Rebuild the list of local files. Written to a temporary file first, so the
+# slideshow never reads a half written list.
+function update_filelist {
+  find $FOLDER_IMAGES -type f \( -iname '*\.jpg' -o -iname '*\.jpeg' -o -iname '*\.png' -o -iname '*\.mp4' -o -iname '*\.mov' \) | sort > ${PHOTO_FILE_LIST}.new
+  if cmp -s ${PHOTO_FILE_LIST}.new $PHOTO_FILE_LIST
+  then
+    rm -f ${PHOTO_FILE_LIST}.new
+  else
+    mv ${PHOTO_FILE_LIST}.new $PHOTO_FILE_LIST
+  fi
+}
+
 function sync {
 error_settopic 10_Sync
 
-if [ -f "$WEBDAV_CONF" ]; then
-  chmod 0600 ${WEBDAV_CONF}
-
-  mkdir -p $FOLDER_IMAGES
-  mkdir -p $MOUNTPOINT_DAV
-
-  REMOTE_DAV=$(read_conf)
-
-  ERROR=$(mount.davfs -o ro,conf=$DAVFS_CONF "$REMOTE_DAV" $MOUNTPOINT_DAV 2>&1 > /dev/null)
-  if [ $? -ne 0 ]
-  then
-    error_write "Mounting $REMOTE_DAV failed: $ERROR"
-  fi
-
-  # Check if dav is mounted before starting rsync
-  mount | grep $MOUNTPOINT_DAV > /dev/null
-  if [ $? -eq 0 ]
-  then
-    # Only sync supported files
-    if [ "$SHOW_VIDEOS" = true ]
-    then
-        ERROR=$(rsync -vtrm --include '*.png' --include '*.PNG' --include '*.jpg' --include '*.JPG' --include '*.jpeg' --include '*.JPEG' --include '*.mp4' --include '*.MP4' --include '*.mov' --include '*.MOV' --include '*/' --exclude '*' --delete $MOUNTPOINT_DAV/ $FOLDER_IMAGES 2>&1 > /dev/null)
-    else
-        ERROR=$(rsync -vtrm --include '*.png' --include '*.PNG' --include '*.jpg' --include '*.JPG' --include '*.jpeg' --include '*.JPEG' --include '*/' --exclude '*' --delete $MOUNTPOINT_DAV/ $FOLDER_IMAGES 2>&1 > /dev/null)
-    fi
-
-    [ $? -eq 0 ] || error_write "Syncing images failed: $ERROR"
-
-    umount $MOUNTPOINT_DAV
-
-    # Write to a temporary file first, so the slideshow never reads a half written list
-    find $FOLDER_IMAGES -type f -iname '*\.jpg' -o -iname '*\.jpeg' -o -iname '*\.png' -o -iname '*\.mp4' -o -iname '*\.mov' | sort > ${PHOTO_FILE_LIST}.new
-    if cmp -s ${PHOTO_FILE_LIST}.new $PHOTO_FILE_LIST
-    then
-      rm -f ${PHOTO_FILE_LIST}.new
-    else
-      mv ${PHOTO_FILE_LIST}.new $PHOTO_FILE_LIST
-    fi
-  fi
-else
-
+if [ ! -f "$WEBDAV_CONF" ]; then
   error_write "No WebDAV server configured. Go to http://$(hostname)"
-
+  return
 fi
+
+# Only one sync at a time (cron starts one every 30 minutes, a slow first
+# sync can take longer). A lock older than 6 hours is left over and removed.
+local lock=${ERROR_DIR}/sync.lock
+if [ -d "$lock" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +360)" ]
+then
+  rmdir "$lock"
+fi
+if ! mkdir "$lock" 2> /dev/null
+then
+  echo "sync already running"
+  return
+fi
+
+chmod 0600 ${WEBDAV_CONF}
+
+mkdir -p $FOLDER_IMAGES
+mkdir -p $MOUNTPOINT_DAV
+
+REMOTE_DAV=$(read_conf)
+
+ERROR=$(mount.davfs -o ro,conf=$DAVFS_CONF "$REMOTE_DAV" $MOUNTPOINT_DAV 2>&1 > /dev/null)
+if [ $? -ne 0 ]
+then
+  error_write "Mounting $REMOTE_DAV failed: $ERROR"
+fi
+
+# Check if dav is mounted before starting rsync
+if mount | grep -q " $MOUNTPOINT_DAV "
+then
+  local includes=(--include '*.png' --include '*.PNG' --include '*.jpg' --include '*.JPG' --include '*.jpeg' --include '*.JPEG')
+  if [ "$SHOW_VIDEOS" = true ]
+  then
+    includes+=(--include '*.mp4' --include '*.MP4' --include '*.mov' --include '*.MOV')
+  fi
+
+  # Never let a server that answers with an empty folder (offline, wrong
+  # login, maintenance) wipe the local pictures: only delete when it lists files.
+  local delete=(--delete)
+  local remote_count local_count
+  remote_count=$(find $MOUNTPOINT_DAV -type f 2> /dev/null | head -n 1 | wc -l)
+  local_count=$(find $FOLDER_IMAGES -type f | head -n 1 | wc -l)
+  if [ "$remote_count" -eq 0 ] && [ "$local_count" -gt 0 ]
+  then
+    delete=()
+    error_write "Server shows no pictures, keeping the local ones"
+  fi
+
+  # rsync in the background, so new pictures already show up while a long
+  # (first) sync is still running
+  rsync -vtrm "${includes[@]}" --include '*/' --exclude '*' "${delete[@]}" $MOUNTPOINT_DAV/ $FOLDER_IMAGES > /dev/null 2> ${ERROR_DIR}/rsync.err &
+  local rsync_pid=$!
+  local waited=0
+  while kill -0 $rsync_pid 2> /dev/null
+  do
+    sleep 5
+    waited=$((waited + 5))
+    # every minute, let the slideshow see what has arrived so far
+    [ $((waited % 60)) -eq 0 ] && update_filelist
+  done
+  wait $rsync_pid || error_write "Syncing images failed: $(tail -n 3 ${ERROR_DIR}/rsync.err)"
+
+  umount $MOUNTPOINT_DAV
+fi
+
+update_filelist
+rmdir "$lock"
 }
 
 
@@ -318,7 +363,36 @@ function is_image {
   file "$1" | cut -d':' -f2 | grep -qE 'image|bitmap'
 }
 
-# Copy, rotate and shrink an image to screen size, so fbv only has to show a
+# Text for the label in the corner: recording date and/or folder
+function info_text {
+  local src="$1"
+  local date="" folder="" text=""
+
+  if [ "$SHOW_INFO" = date ] || [ "$SHOW_INFO" = both ]
+  then
+    date=$($IDENTIFY -ping -format '%[EXIF:DateTimeOriginal]' "$src" 2> /dev/null)
+    # "2023:07:14 15:22:01" -> "14.07.2023"
+    if [[ "$date" =~ ^([0-9]{4}):([0-9]{2}):([0-9]{2}) ]]
+    then
+      date="${BASH_REMATCH[3]}.${BASH_REMATCH[2]}.${BASH_REMATCH[1]}"
+    else
+      date=""
+    fi
+  fi
+
+  if [ "$SHOW_INFO" = folder ] || [ "$SHOW_INFO" = both ]
+  then
+    folder=$(dirname "${src#${FOLDER_IMAGES}/}")
+    [ "$folder" = "." ] && folder=""
+  fi
+
+  text="$folder"
+  [ -n "$date" ] && text="${text:+$text  ·  }$date"
+  # ImageMagick treats % in -annotate text as an escape
+  echo "${text//%/%%}"
+}
+
+# Copy, rotate and scale an image to screen size, so fbv only has to show a
 # small file. Runs in the background while the previous image is on screen.
 function prepare_image {
   local src="$1"
@@ -328,11 +402,45 @@ function prepare_image {
 
   if [ -n "$size" ] && [ -n "$MAGICK" ] && [ "$src" != "$NO_IMAGES" ]
   then
+    local text=""
+    [ "$SHOW_INFO" != none ] && [ -f "$INFO_FONT" ] && text=$(info_text "$src")
+
     # jpeg:size must come before the input file: then libjpeg decodes at a
     # reduced size, which is much faster and needs far less memory. The limits
     # keep ImageMagick from being killed for lack of memory on a Pi Zero.
-    if nice -n 10 $MAGICK -limit memory 64MiB -limit map 128MiB -define jpeg:size=${size} "$src" \
-         -auto-orient -resize "${size}>" -quality 92 "jpg:${dst}.tmp" &> /dev/null
+    local args=(-limit memory 64MiB -limit map 128MiB -define jpeg:size=${size} "$src" -auto-orient)
+
+    case "$DISPLAY_MODE" in
+      fill)
+        args+=(-resize "${size}^" -gravity center -extent "${size}")
+        ;;
+      blur)
+        # Background: the picture itself, filling the screen, blurred cheaply
+        # by scaling it down and up again, and darkened a little
+        args+=(\( -clone 0 -resize "${size}^" -gravity center -extent "${size}" -scale 5% -blur 0x2 -resize "${size}!" -brightness-contrast -25x0 \)
+               \( -clone 0 -resize "${size}" \) -delete 0 -gravity center -composite)
+        ;;
+      *)
+        if [ -n "$text" ]
+        then
+          # Letterbox to the full screen, so fbv does not crop the label away
+          args+=(-resize "${size}" -background black -gravity center -extent "${size}")
+        else
+          args+=(-resize "${size}>")
+        fi
+        ;;
+    esac
+
+    if [ -n "$text" ]
+    then
+      local h=${size#*x}
+      local pt=$(( h / 36 ))
+      [ $pt -lt 12 ] && pt=12
+      args+=(-gravity SouthEast -font "$INFO_FONT" -pointsize $pt -fill white -undercolor '#00000099'
+             -annotate +$(( pt ))+$(( pt )) " $text ")
+    fi
+
+    if nice -n 10 $MAGICK "${args[@]}" -quality 92 "jpg:${dst}.tmp" &> /dev/null
     then
       mv "${dst}.tmp" "$dst"
       return
@@ -353,12 +461,15 @@ function start {
   local PREPARE_PID=-1
 
   MAGICK=""
+  IDENTIFY=""
   if command -v magick > /dev/null
   then
     MAGICK=magick
+    IDENTIFY="magick identify"
   elif command -v convert > /dev/null
   then
     MAGICK=convert
+    IDENTIFY=identify
   fi
 
   counter=0

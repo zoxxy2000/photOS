@@ -2,27 +2,41 @@
 
 
 PROG=/usr/bin/photoframe.sh
+PIDFILE=/tmp/photoframe.pid
 
 test -x ${PROG} || exit 0
 
 test -n "${OS_VERSION}" || source /etc/init.d/base
 
 
-start() {
-  msg_begin "Syncing photos"
-  ${PROG} sync 2>> /tmp/photoframe.log &
-
+start_slideshow() {
   msg_begin "Starting photoframe"
   # stderr to a log file, so errors never scroll over the picture
   ${PROG} start > /dev/null 2>> /tmp/photoframe.log &
+  echo $! > ${PIDFILE}
+  msg_done
+}
 
-  test $? == 0 && msg_done || msg_fail
+start() {
+  msg_begin "Syncing photos"
+  ${PROG} sync 2>> /tmp/photoframe.log &
+  msg_done
+
+  start_slideshow
 }
 
 stop() {
   msg_begin "Stopping photoframe"
-  killall -q $(basename ${PROG})
-  test $? == 0 && msg_done || msg_fail
+  # Stop only the slideshow, so a running sync is not interrupted
+  if [ -s ${PIDFILE} ] && kill $(cat ${PIDFILE}) 2> /dev/null
+  then
+    rm -f ${PIDFILE}
+  else
+    # No pid file (started by an older version): stop every instance
+    rm -f ${PIDFILE}
+    killall -q $(basename ${PROG})
+  fi
+  msg_done
 }
 
 case "$1" in
@@ -33,10 +47,11 @@ case "$1" in
     stop
     ;;
   restart)
+    # Restart the slideshow only, e.g. after settings changed in the web UI
     stop
-    start
+    sleep 1
+    start_slideshow
     ;;
   *)
     echo "Usage: $0 {start|stop|restart}"
 esac
-
