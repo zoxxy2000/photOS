@@ -10,10 +10,11 @@ test -n "${OS_VERSION}" || source /etc/init.d/base
 
 start() {
   msg_begin "Syncing photos"
-  ${PROG} sync &
+  ${PROG} sync 2>> /tmp/photoframe.log &
 
   msg_begin "Starting photoframe"
-  ${PROG} start > /dev/null &
+  # stderr to a log file, so errors never scroll over the picture
+  ${PROG} start > /dev/null 2>> /tmp/photoframe.log &
 
   test $? == 0 && msg_done || msg_fail
 }

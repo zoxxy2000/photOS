@@ -328,8 +328,11 @@ function prepare_image {
 
   if [ -n "$size" ] && [ -n "$MAGICK" ] && [ "$src" != "$NO_IMAGES" ]
   then
-    # jpeg:size lets libjpeg decode at reduced size, which is much faster
-    if nice -n 10 $MAGICK "$src" -define jpeg:size=${size} -auto-orient -resize "${size}>" -quality 92 "jpg:${dst}.tmp" &> /dev/null
+    # jpeg:size must come before the input file: then libjpeg decodes at a
+    # reduced size, which is much faster and needs far less memory. The limits
+    # keep ImageMagick from being killed for lack of memory on a Pi Zero.
+    if nice -n 10 $MAGICK -limit memory 64MiB -limit map 128MiB -define jpeg:size=${size} "$src" \
+         -auto-orient -resize "${size}>" -quality 92 "jpg:${dst}.tmp" &> /dev/null
     then
       mv "${dst}.tmp" "$dst"
       return
@@ -373,16 +376,16 @@ function start {
         get_image
       fi
       UPDATE_MEDIA=true
-      sleep 0.5
+      usleep 500000
     elif is_gpio_pressed ${GPIO_PIN_PREVIOUS}
     then
       get_previous_image
       NEXT_IMAGE=""
       UPDATE_MEDIA=true
-      sleep 0.5
+      usleep 500000
     elif is_gpio_pressed ${GPIO_PIN_PLAY}
     then
-      sleep 0.5
+      usleep 500000
       if ${AUTO_NEXT_MODE}
       then
         AUTO_NEXT_MODE=false
@@ -486,7 +489,7 @@ function start {
       fi
     fi
 
-    sleep 0.2
+    usleep 200000 # busybox sleep has no fractions
   done
 }
 
