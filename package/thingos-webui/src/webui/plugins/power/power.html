@@ -1,0 +1,12 @@
+{% extends "../base.html" %}
+
+
+{% block body %}
+<form action="/power" method="POST">
+      <button class="w3-button w3-round-large w3-grey" style="width:100%" name="action" value="reboot">Reboot</button>
+    </form>
+ 
+ <form action="/power" method="POST">
+      <button class="w3-button w3-round-large w3-grey" style="width:100%" name="action" value="shutdown">Shutdown</button>
+    </form>
+{% end %}
