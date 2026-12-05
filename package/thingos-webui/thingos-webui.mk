@@ -4,12 +4,13 @@
 #
 ################################################################################
 
-THINGOS_WEBUI_VERSION = fe283ae
-THINGOS_WEBUI_SITE = https://github.com/avanc/thingos-webui.git
-THINGOS_WEBUI_SITE_METHOD = git
+# Kept in this repository (from avanc/thingos-webui fe283ae), so photOS
+# settings can be added to the web UI together with the slideshow code.
+THINGOS_WEBUI_VERSION = local
+THINGOS_WEBUI_SITE = $(THINGOS_WEBUI_PKGDIR)/src
+THINGOS_WEBUI_SITE_METHOD = local
 
 THINGOS_WEBUI_LICENSE = GPL-2.0
-THINGOS_WEBUI_LICENSE_FILES = LICENSE
 THINGOS_WEBUI_SETUP_TYPE = setuptools
 
 define THINGOS_WEBUI_INSTALL_TARGET_CMDS
