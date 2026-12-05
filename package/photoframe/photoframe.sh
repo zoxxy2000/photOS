@@ -53,6 +53,8 @@ else
 fi
 
 case "$DISPLAY_MODE" in fit|fill|blur) ;; *) DISPLAY_MODE=fit ;; esac
+# Videos need omxplayer, which newer systems no longer have
+command -v omxplayer > /dev/null || SHOW_VIDEOS=false
 case "$SHOW_INFO" in none|date|folder|both) ;; *) SHOW_INFO=none ;; esac
 
 # Shuffle state: every file is shown exactly once per round, in random order.
@@ -81,6 +83,20 @@ function init_gpio_input_pin() {
   fi
 }
 
+# Since Linux 6.6 the sysfs GPIO numbers of the Pi start at 512 or so instead
+# of 0. Translate the configured BCM pin numbers to sysfs numbers.
+GPIO_BASE=0
+for chip in /sys/class/gpio/gpiochip*
+do
+  if [ -r "$chip/label" ] && grep -q "pinctrl-bcm2835" "$chip/label"
+  then
+    GPIO_BASE=$(cat "$chip/base")
+  fi
+done
+[ "${GPIO_PIN_NEXT}" != "-1" ] && GPIO_PIN_NEXT=$(( GPIO_PIN_NEXT + GPIO_BASE ))
+[ "${GPIO_PIN_PLAY}" != "-1" ] && GPIO_PIN_PLAY=$(( GPIO_PIN_PLAY + GPIO_BASE ))
+[ "${GPIO_PIN_PREVIOUS}" != "-1" ] && GPIO_PIN_PREVIOUS=$(( GPIO_PIN_PREVIOUS + GPIO_BASE ))
+
 init_gpio_input_pin ${GPIO_PIN_NEXT} 
 init_gpio_input_pin ${GPIO_PIN_PLAY}
 init_gpio_input_pin ${GPIO_PIN_PREVIOUS}
@@ -94,7 +110,12 @@ function read_conf {
 # Rebuild the list of local files. Written to a temporary file first, so the
 # slideshow never reads a half written list.
 function update_filelist {
-  find $FOLDER_IMAGES -type f \( -iname '*\.jpg' -o -iname '*\.jpeg' -o -iname '*\.png' -o -iname '*\.mp4' -o -iname '*\.mov' \) | sort > ${PHOTO_FILE_LIST}.new
+  if [ "$SHOW_VIDEOS" = true ]
+  then
+    find $FOLDER_IMAGES -type f \( -iname '*\.jpg' -o -iname '*\.jpeg' -o -iname '*\.png' -o -iname '*\.mp4' -o -iname '*\.mov' \) | sort > ${PHOTO_FILE_LIST}.new
+  else
+    find $FOLDER_IMAGES -type f \( -iname '*\.jpg' -o -iname '*\.jpeg' -o -iname '*\.png' \) | sort > ${PHOTO_FILE_LIST}.new
+  fi
   if cmp -s ${PHOTO_FILE_LIST}.new $PHOTO_FILE_LIST
   then
     rm -f ${PHOTO_FILE_LIST}.new

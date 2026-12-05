@@ -1,0 +1,9 @@
+config BR2_PACKAGE_RPI_UTILS
+	bool "rpi-utils"
+	depends on BR2_arm || BR2_aarch64
+	select BR2_PACKAGE_DTC
+	help
+	  vcgencmd and dtoverlay/dtparam from the Raspberry Pi utils
+	  repository. They replace the tools of the old rpi-userland.
+
+	  https://github.com/raspberrypi/utils
