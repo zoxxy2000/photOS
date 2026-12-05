@@ -17,3 +17,4 @@
 *.img.gz
 *.img.xz
 *.img.zip
+/buildroot-src

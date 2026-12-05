@@ -3,6 +3,10 @@ on:
   push:
     tags:
       - 'v*.*.*'
+    # Test builds (no release) for work in progress
+    branches:
+      - 'system-update'
+      - 'build/**'
 
   # Manual start in the Actions tab. With "release" ticked, it also creates
   # the tag v<version> (from board/common/overlay/etc/version) and a draft release.
@@ -37,20 +41,30 @@ jobs:
         uses: actions/cache@v5
         with:
           path: dl
-          key: photos-dl-${{ matrix.board }}-${{ hashFiles(format('configs/{0}_defconfig', matrix.board)) }}
+          key: photos-dl-${{ matrix.board }}-${{ hashFiles(format('configs/photos_{0}_defconfig', matrix.board)) }}
           restore-keys: photos-dl-${{ matrix.board }}-
 
-      # Buildroot 2020.05 does not build with the compilers of current Ubuntu
-      # releases, so build inside Ubuntu 20.04. Privileged, because mkimage
-      # needs loop devices to assemble the SD card image. USER=root keeps
-      # mkimage.sh from calling sudo, which the container does not have.
+      # Compiler cache, so later builds only recompile what changed. Saved
+      # even when the build fails, so the next attempt is faster.
+      - name: Restore ccache
+        uses: actions/cache/restore@v5
+        with:
+          path: .buildroot-ccache-${{ matrix.board }}
+          key: photos-ccache-${{ matrix.board }}-${{ github.run_id }}
+          restore-keys: photos-ccache-${{ matrix.board }}-
+
+      # Build inside a container with a known set of host tools. Privileged,
+      # because mkimage needs loop devices to assemble the SD card image.
+      # USER=root keeps mkimage.sh from calling sudo, which the container
+      # does not have.
       - name: Build ${{ matrix.board }} image
         run: |
-          docker run --rm --privileged -e USER=root -v /dev:/dev -v "$PWD:/work" -w /work ubuntu:20.04 bash -ec '
+          docker run --rm --privileged -e USER=root -v /dev:/dev -v "$PWD:/work" -w /work ubuntu:24.04 bash -ec '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y -qq build-essential gcc g++ make patch perl python3 rsync bc cpio unzip \
-              wget curl file git xz-utils pigz dosfstools fdisk e2fsprogs mount libncurses-dev ca-certificates
+              wget curl file git xz-utils pigz dosfstools fdisk e2fsprogs mount libncurses-dev ca-certificates \
+              cmake libssl-dev
             git config --global --add safe.directory /work
             export FORCE_UNSAFE_CONFIGURE=1
             ./build.sh ${{ matrix.board }}
@@ -58,6 +72,13 @@ jobs:
           '
           sudo chown -R "$(id -u):$(id -g)" .
           ls -la output/${{ matrix.board }}/images/
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: .buildroot-ccache-${{ matrix.board }}
+          key: photos-ccache-${{ matrix.board }}-${{ github.run_id }}
 
       - name: Upload image
         uses: actions/upload-artifact@v4

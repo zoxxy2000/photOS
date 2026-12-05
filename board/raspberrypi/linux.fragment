@@ -1,0 +1,7 @@
+# Needed by the thingOS init scripts (overlays on /usr, /var/log, /var/lib)
+CONFIG_OVERLAY_FS=y
+# GPIO buttons in photoframe.sh use the sysfs interface
+CONFIG_GPIO_SYSFS=y
+# Classic framebuffer from the firmware; fbv draws on /dev/fb0
+CONFIG_FB_BCM2708=y
+CONFIG_WIREGUARD=m
