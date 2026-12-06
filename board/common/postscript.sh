@@ -51,3 +51,27 @@ fi
 if ! grep -E '^admin:' ${TARGET}/etc/passwd &> /dev/null; then
     echo "admin:x:0:0:root:/root:/bin/sh" >> ${TARGET}/etc/passwd
 fi
+
+# Buildroot packages bring their own init scripts (S10udevd, S01seedrng,
+# S50sshd, ...). thingOS has its own set, and rcS stops booting at the first
+# script that fails, so only keep the scripts that belong to photOS.
+keep_scripts="S79photoframe_upgrade S80photoframe S81webui S81motiondetector"
+for f in ${TARGET}/etc/init.d/S*; do
+    name=$(basename ${f})
+    if [ -e ${COMMON_DIR}/overlay/etc/init.d/${name} ] || \
+       [ -e ${BOARD_DIR}/overlay/etc/init.d/${name} ] || \
+       echo " ${keep_scripts} " | grep -q " ${name} "; then
+        continue
+    fi
+    echo "removing foreign init script ${name}"
+    rm -f ${f}
+done
+
+# report daemons that init scripts expect but the image does not contain
+for f in ${TARGET}/etc/init.d/S*; do
+    for prog in $(grep -oE '^PROG[A-Z_]*="?/[^" ]+' ${f} | sed -E 's/^[^=]+="?//'); do
+        if [ ! -e ${TARGET}${prog} ]; then
+            echo "init check: $(basename ${f}) expects ${prog} (missing, script will skip or fail)"
+        fi
+    done
+done
