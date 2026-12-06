@@ -70,7 +70,7 @@ done
 # report daemons that init scripts expect but the image does not contain
 for f in ${TARGET}/etc/init.d/S*; do
     for prog in $(grep -oE '^PROG[A-Z_]*="?/[^" ]+' ${f} | sed -E 's/^[^=]+="?//'); do
-        if [ ! -e ${TARGET}${prog} ]; then
+        if [ ! -e ${TARGET}${prog} ] && [ ! -L ${TARGET}${prog} ]; then
             echo "init check: $(basename ${f}) expects ${prog} (missing, script will skip or fail)"
         fi
     done
