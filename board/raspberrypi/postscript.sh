@@ -29,3 +29,12 @@ if [ ${size_kb} -gt 29000 ]; then
     echo "boot partition contents do not fit into 30 MB"
     exit 1
 fi
+
+# modules are xz-compressed; if depmod could not read them, udev cannot
+# autoload drivers (no WiFi). Fail the build instead of shipping that.
+for m in brcmfmac cfg80211; do
+    if ! grep -q "/${m}.ko" ${TARGET}/lib/modules/*/modules.dep; then
+        echo "ERROR: ${m} missing from modules.dep (depmod problem)"
+        exit 1
+    fi
+done
