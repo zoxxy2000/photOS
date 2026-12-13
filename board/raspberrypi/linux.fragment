@@ -5,3 +5,5 @@ CONFIG_GPIO_SYSFS=y
 # Classic framebuffer from the firmware; fbv draws on /dev/fb0
 CONFIG_FB_BCM2708=y
 CONFIG_WIREGUARD=m
+# davfs2 (WebDAV picture source) needs FUSE; built in so no module load is needed
+CONFIG_FUSE_FS=y
